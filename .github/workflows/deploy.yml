@@ -42,7 +42,7 @@ on:
         type: string
         default: '24'
       checks-endpoint:
-        description: 'Source of the checks from Uptime Kuma, used when the variable SMOKE_CHECKS is empty; empty = off'
+        description: 'Source of the checks from Uptime Kuma; SMOKE_CHECKS adds to them; empty = off'
         type: string
         default: 'https://dienste.eulen.dev/pruefliste'
 
@@ -267,8 +267,8 @@ jobs:
 
       # Checks after the deploy, in Chromium. Production: the sites of the live
       # release that answered before the deploy, SMOKE_URL if set, and the keyword
-      # monitors from Uptime Kuma for their domains (checks-endpoint) or instead
-      # the JSON list in SMOKE_CHECKS. SMOKE_URL=aus switches it off.
+      # monitors from Uptime Kuma for their domains (checks-endpoint), plus the
+      # JSON list in SMOKE_CHECKS. SMOKE_URL=aus switches it off.
       # Staging: SMOKE_URL_STAGING with basic auth. If a check fails three times,
       # dep rollback switches back to the previous release and the run fails.
       - name: Prüfung vorbereiten

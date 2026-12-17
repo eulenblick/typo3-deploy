@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.0 – 2026-12-17
+
+- `SMOKE_CHECKS` ergänzt die Checks aus Uptime Kuma, statt sie zu ersetzen. Ein Projekt kann damit Seiten mitprüfen lassen, die nur es selbst kennt (Detailseiten, Formulare). Bisher setzte kein Projekt die Variable. Ohne die Checks aus Kuma läuft die Prüfung mit `checks-endpoint: ''` im Aufruf.
+
 ## 2.1.1 – 2026-12-17
 
 - Die Warnung aus `composer audit` nennt die betroffenen Pakete statt einer Zahl. GitHub hat die Zahl maskiert, sobald sie dem Wert eines Secrets glich (etwa `SSH_PORT`). Das Log des Schritts listet je Hinweis Paket, Titel und Link.

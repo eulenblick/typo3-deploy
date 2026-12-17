@@ -53,7 +53,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v2.1.1
+    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v2.2.0
     secrets: inherit
     with:
       update-refindex: ${{ inputs.update_refindex || false }}
@@ -121,7 +121,7 @@ Chromium ruft nach dem Umschalten jede eingerichtete Adresse auf. Eine Prüfung 
 - Geprüft werden die Startseiten aller Sites, die vor dem Deploy erreichbar waren. Die Liste liest Deployer zu Beginn aus den Site-Configs des laufenden Releases auf dem Server (`current/config/sites`), nicht aus dem Repository. So zählt auch eine Site, die ein Kunde selbst auf Live angelegt hat, oder die Site-Config einer einzelnen Instanz. Eine Site, die vorher nicht mit 2xx antwortet, bleibt draußen: Sie ist noch im Aufbau oder hinter einem Passwort. Eine Site, die mit diesem Release neu dazukommt, ist ab dem nächsten Deploy dabei.
 - Dazu kommen die Keyword-Monitore aus unserem Uptime Kuma für die Domains dieser Sites: Suche, Spendenformular, Kontaktseite. So prüft der Deploy vor dem Live-Gang genau das, was das Monitoring danach überwacht. Ein neuer Monitor in Kuma gehört nach spätestens 15 Minuten zur Prüfung. Monitore, die gerade rot sind, bleiben draußen, bis sie wieder grün sind. Eine Website ohne Monitor in Kuma wird nur an ihren Startseiten geprüft. Ist die Liste nicht erreichbar, gilt dasselbe, dazu kommt eine Warnung.
 - `SMOKE_URL` nimmt eine weitere Adresse auf. `SMOKE_URL=aus` schaltet die Prüfung ab.
-- `SMOKE_CHECKS` ersetzt die Liste aus Kuma, als JSON mit denselben Angaben wie ein Keyword-Monitor: `[{"url": "https://…/suche", "keyword": "tx-solr-submit", "label": "Suche"}]`.
+- `SMOKE_CHECKS` ergänzt die Liste aus Kuma um Seiten, die nur das Projekt kennt: Detailseiten, Formulare, `/typo3/`. Das Format ist JSON mit denselben Angaben wie ein Keyword-Monitor: `[{"url": "https://…/news/beispiel", "keyword": "news-single", "label": "News-Detail"}]`. Ohne die Liste aus Kuma läuft die Prüfung mit `checks-endpoint: ''` im Aufruf.
 - `SMOKE_URL_STAGING` gilt für Staging, mit Passwortschutz aus `SMOKE_HTTP_USER` und `SMOKE_HTTP_PASSWORD`.
 
 Nach einem Rollback läuft Live auf dem vorigen Release, der Branch trägt aber noch den neuen Stand. Die Zusammenfassung des Laufs sagt das. Den Commit dann zurücknehmen (`git revert`), sonst deployt der nächste Push oder Renovate-Merge den Fehler erneut. Schema-Änderungen nimmt der Rollback nicht zurück.

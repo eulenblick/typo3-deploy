@@ -96,15 +96,15 @@ async function readChecks() {
   };
   for (const url of pages) add({ url, keyword: '', label: `Startseite ${new URL(url).hostname}` });
 
-  const raw = (process.env.SMOKE_CHECKS || '').trim();
+  // Keyword monitors from Uptime Kuma, then the project's own checks from SMOKE_CHECKS on top.
   const endpoint = (process.env.CHECKS_ENDPOINT || '').trim();
-  if (raw !== '') {
-    parseList(raw, 'SMOKE_CHECKS').forEach(add);
-  } else if (endpoint !== '') {
+  if (endpoint !== '') {
     for (const domain of [...new Set(pages.map(domainOf))]) {
       (await loadRemoteChecks(endpoint, domain)).forEach(add);
     }
   }
+  const raw = (process.env.SMOKE_CHECKS || '').trim();
+  if (raw !== '') parseList(raw, 'SMOKE_CHECKS').forEach(add);
   return checks;
 }
 
