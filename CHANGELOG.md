@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0 – 2026-12-17
+
+- Die Prüfung nach dem Deploy nimmt die Startseiten aller Sites, die vor dem Deploy erreichbar waren. Die Liste kommt aus den Site-Configs des laufenden Releases auf dem Server (neuer Task `typo3:collect_sites`). Bei Projekten mit mehreren Sites prüft der Deploy damit alle statt einer.
+- Checks aus Uptime Kuma lädt die Prüfung für jede dieser Domains.
+- `SMOKE_URL` ist nur noch nötig, wenn eine Adresse fehlt. `SMOKE_URL=aus` schaltet die Prüfung ab.
+
 ## 2.0.0 – 2026-12-17
 
 Die Prüfung nach dem Deploy holt ihre Checks aus Uptime Kuma.

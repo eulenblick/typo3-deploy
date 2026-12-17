@@ -3,12 +3,15 @@
 // SMOKE_CHECKS  JSON list of checks: [{"url": "...", "keyword": "...", "label": "..."}]
 //               keyword and label are optional. Same fields as an Uptime Kuma
 //               keyword monitor, so its checks can be reused here.
-// SMOKE_URL     a single URL, checked for status and TYPO3 error pages only
-// CHECKS_ENDPOINT  optional: without SMOKE_CHECKS, the list for the domain of
-//               SMOKE_URL comes from <CHECKS_ENDPOINT>/<domain without www>.json.
-//               The request carries the GitHub OIDC token of the run, so the job
-//               needs the permission id-token: write. If the list cannot be
-//               loaded, only SMOKE_URL is checked.
+// SMOKE_SITES_FILE  file with one URL per line: the sites of the live release
+//               that answered before the deploy (task typo3:collect_sites)
+// SMOKE_URL     a further URL; "aus" switches the check off
+// CHECKS_ENDPOINT  optional: without SMOKE_CHECKS, the checks for each domain
+//               come from <CHECKS_ENDPOINT>/<domain without www>.json. The
+//               request carries the GitHub OIDC token of the run, so the job
+//               needs the permission id-token: write. If a list cannot be
+//               loaded, only the start pages are checked.
+// Each start page is checked for status and TYPO3 error pages.
 // AUTH_USER / AUTH_PASSWORD   optional basic auth (staging)
 //
 // A check passes when the page answers with 2xx, contains the keyword in its
@@ -16,20 +19,20 @@
 // are reported as warnings: they often come from third-party scripts and are
 // no reason to take a release offline.
 
+import { existsSync, readFileSync } from 'node:fs';
 import { chromium } from 'playwright';
 
 const ATTEMPTS = 3;
 const PAUSE_MS = 15_000;
 const ERROR_PAGE = /Oops, an error occurred|TYPO3 Exception|<b>Fatal error<\/b>/i;
 
-async function loadRemoteChecks(endpoint, siteUrl) {
+async function loadRemoteChecks(endpoint, domain) {
   const requestUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
   const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
   if (!requestUrl || !requestToken) {
-    console.log('::warning::Kein OIDC-Token (Berechtigung id-token: write fehlt), Prüfung nur mit SMOKE_URL');
-    return '';
+    console.log('::warning::Kein OIDC-Token (Berechtigung id-token: write fehlt), Checks aus Kuma entfallen');
+    return [];
   }
-  const domain = new URL(siteUrl).hostname.replace(/^www\./, '');
   const listUrl = `${endpoint.replace(/\/+$/, '')}/${encodeURIComponent(domain)}.json`;
   try {
     const tokenUrl = new URL(requestUrl);
@@ -45,41 +48,62 @@ async function loadRemoteChecks(endpoint, siteUrl) {
       signal: AbortSignal.timeout(20_000),
     });
     if (response.status === 404) {
-      console.log(`Keine Funktions-Checks für ${domain} in Kuma, Prüfung nur mit SMOKE_URL`);
-      return '';
+      console.log(`Keine Funktions-Checks für ${domain} in Kuma`);
+      return [];
     }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return await response.text();
+    return parseList(await response.text(), listUrl);
   } catch (error) {
-    console.log(`::warning::Liste der Checks nicht geladen (${listUrl}: ${error.message}), Prüfung nur mit SMOKE_URL`);
-    return '';
+    console.log(`::warning::Checks aus Kuma nicht geladen (${listUrl}: ${error.message}), geprüft werden nur die Startseiten`);
+    return [];
   }
 }
 
+function parseList(raw, source) {
+  let list;
+  try {
+    list = JSON.parse(raw);
+  } catch (error) {
+    console.log(`::error::${source} is not valid JSON: ${error.message}`);
+    process.exit(1);
+  }
+  return (Array.isArray(list) ? list : [])
+    .filter((item) => item && typeof item.url === 'string' && item.url !== '')
+    .map((item) => ({ url: item.url, keyword: item.keyword || '', label: item.label || '' }));
+}
+
+function domainOf(url) {
+  return new URL(url).hostname.replace(/^www\./, '');
+}
+
 async function readChecks() {
-  const checks = [];
   const single = (process.env.SMOKE_URL || '').trim();
-  let raw = (process.env.SMOKE_CHECKS || '').trim();
+  if (single.toLowerCase() === 'aus') {
+    console.log('Prüfung abgeschaltet (SMOKE_URL=aus).');
+    process.exit(0);
+  }
+  // Start pages: the live sites from the server (SMOKE_SITES_FILE) and SMOKE_URL.
+  const pages = [];
+  const sitesFile = (process.env.SMOKE_SITES_FILE || '').trim();
+  if (sitesFile !== '' && existsSync(sitesFile)) {
+    pages.push(...readFileSync(sitesFile, 'utf8').split('\n').map((line) => line.trim()).filter(Boolean));
+  }
+  if (single !== '') pages.push(single);
+
+  const checks = [];
+  const add = (check) => {
+    if (!checks.some((known) => known.url === check.url && known.keyword === check.keyword)) checks.push(check);
+  };
+  for (const url of pages) add({ url, keyword: '', label: `Startseite ${new URL(url).hostname}` });
+
+  const raw = (process.env.SMOKE_CHECKS || '').trim();
   const endpoint = (process.env.CHECKS_ENDPOINT || '').trim();
-  if (raw === '' && endpoint !== '' && single !== '') {
-    raw = (await loadRemoteChecks(endpoint, single)).trim();
-  }
   if (raw !== '') {
-    let list;
-    try {
-      list = JSON.parse(raw);
-    } catch (error) {
-      console.log(`::error::SMOKE_CHECKS is not valid JSON: ${error.message}`);
-      process.exit(1);
+    parseList(raw, 'SMOKE_CHECKS').forEach(add);
+  } else if (endpoint !== '') {
+    for (const domain of [...new Set(pages.map(domainOf))]) {
+      (await loadRemoteChecks(endpoint, domain)).forEach(add);
     }
-    for (const item of Array.isArray(list) ? list : []) {
-      if (item && typeof item.url === 'string' && item.url !== '') {
-        checks.push({ url: item.url, keyword: item.keyword || '', label: item.label || '' });
-      }
-    }
-  }
-  if (single !== '' && !checks.some((check) => check.url === single)) {
-    checks.unshift({ url: single, keyword: '', label: 'Startseite' });
   }
   return checks;
 }
@@ -111,7 +135,7 @@ async function runOnce(context, check) {
 
 const checks = await readChecks();
 if (checks.length === 0) {
-  console.log('Keine Prüfung eingerichtet (SMOKE_CHECKS, SMOKE_URL).');
+  console.log('Nichts zu prüfen (keine erreichbare Site, kein SMOKE_URL).');
   process.exit(0);
 }
 

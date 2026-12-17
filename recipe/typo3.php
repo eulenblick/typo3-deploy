@@ -379,6 +379,40 @@ task('deploy:seed_shared_files', function () {
 });
 before('deploy:shared', 'deploy:seed_shared_files');
 
+// The check after the deploy (smoke/check.mjs) takes the sites from the live
+// release on the server, not from the repository: some projects keep
+// config/sites in shared/ or per instance. A site is only checked if it answers
+// with 2xx now, before the deploy. Sites still under construction or behind a
+// password stay out, a site new in this release joins on the next deploy.
+// Runs only when the workflow sets SMOKE_SITES_FILE (production).
+desc('Collect the live site URLs for the check after the deploy');
+task('typo3:collect_sites', function () {
+    $file = getenv('SMOKE_SITES_FILE');
+    if (!$file) {
+        return;
+    }
+    $bases = run("cat {{deploy_path}}/current/config/sites/*/config.yaml 2>/dev/null | sed -n 's/^base:[[:space:]]*//p' || true");
+    $urls = [];
+    foreach (preg_split('/\R/', $bases) as $line) {
+        $url = trim(preg_replace('/\s+#.*$/', '', $line), " \t'\"");
+        if (preg_match('#^https?://[^\s/]+#', $url) && !in_array($url, $urls, true)) {
+            $urls[] = $url;
+        }
+    }
+    $live = [];
+    foreach ($urls as $url) {
+        $status = runLocally('curl -s -o /dev/null -L --max-time 20 -w "%{http_code}" ' . escapeshellarg($url) . ' || true');
+        if (preg_match('/^2\d\d$/', trim($status))) {
+            $live[] = $url;
+        } else {
+            writeln("<comment>Not checked after the deploy, answers HTTP " . trim($status) . " now: $url</comment>");
+        }
+    }
+    file_put_contents($file, implode("\n", $live) . ($live ? "\n" : ''));
+    writeln(sprintf('<info>%d of %d sites will be checked after the deploy.</info>', count($live), count($urls)));
+});
+after('deploy:setup', 'typo3:collect_sites');
+
 // Register TYPO3 tasks. Named tasks, so deploy.local.php can hook in with
 // before()/after() on any of them, e.g. after('typo3:update_database', 'my:task').
 desc('TYPO3 steps before the symlink switch');

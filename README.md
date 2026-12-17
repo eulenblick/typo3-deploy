@@ -11,7 +11,7 @@ Lange hatte jedes Projekt seine eigene Kopie davon. Jede Kopie entstand mit dem 
 3. Deployer legt auf dem Server ein neues Release-Verzeichnis an und überträgt den Build per rsync. Die laufende Seite bleibt davon unberührt.
 4. Vor dem Umschalten sichert Deployer die Datenbank (gzip, die letzten drei Stände bleiben), richtet die Extensions ein, ergänzt das Datenbankschema und wärmt die Caches vor.
 5. Ein Symlink schaltet die Website auf das neue Release um. Danach leert Deployer den Seiten-Cache und sorgt dafür, dass PHP den neuen Code lädt.
-6. Chromium ruft die Seite auf und prüft sie. Schlägt eine Prüfung dreimal fehl, schaltet `dep rollback` auf das vorige Release zurück und der Lauf wird rot.
+6. Chromium ruft die Startseiten aller Sites und die Funktions-Checks aus dem Monitoring auf. Schlägt eine Prüfung dreimal fehl, schaltet `dep rollback` auf das vorige Release zurück und der Lauf wird rot.
 
 Fünf Releases bleiben auf dem Server liegen. Ein Rollback dauert damit wenige Sekunden.
 
@@ -53,7 +53,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v2.0.0
+    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v2.1.0
     secrets: inherit
     with:
       update-refindex: ${{ inputs.update_refindex || false }}
@@ -103,14 +103,14 @@ Fehlt eine Datei, die das Projekt als geteilte Datei führt (etwa `public/.htacc
 
 Chromium ruft nach dem Umschalten jede eingerichtete Adresse auf. Eine Prüfung besteht, wenn die Seite mit 2xx antwortet, keine TYPO3- oder PHP-Fehlerseite zeigt und den erwarteten Begriff enthält.
 
-- `SMOKE_URL` prüft eine Adresse, meist die Startseite.
-- Dazu kommen die Keyword-Monitore aus unserem Uptime Kuma für die Domain aus `SMOKE_URL`: Suche, Spendenformular, Kontaktseite. So prüft der Deploy vor dem Live-Gang genau das, was das Monitoring danach überwacht. Ein neuer Monitor in Kuma gehört nach spätestens 15 Minuten zur Prüfung. Monitore, die gerade rot sind, bleiben draußen, bis sie wieder grün sind. Ist die Liste nicht erreichbar, prüft der Deploy nur `SMOKE_URL` und meldet das als Warnung.
+- Geprüft werden die Startseiten aller Sites, die vor dem Deploy erreichbar waren. Die Liste liest Deployer zu Beginn aus den Site-Configs des laufenden Releases auf dem Server (`current/config/sites`), nicht aus dem Repository. So zählt auch eine Site, die ein Kunde selbst auf Live angelegt hat, oder die Site-Config einer einzelnen Instanz. Eine Site, die vorher nicht mit 2xx antwortet, bleibt draußen: Sie ist noch im Aufbau oder hinter einem Passwort. Eine Site, die mit diesem Release neu dazukommt, ist ab dem nächsten Deploy dabei.
+- Dazu kommen die Keyword-Monitore aus unserem Uptime Kuma für die Domains dieser Sites: Suche, Spendenformular, Kontaktseite. So prüft der Deploy vor dem Live-Gang genau das, was das Monitoring danach überwacht. Ein neuer Monitor in Kuma gehört nach spätestens 15 Minuten zur Prüfung. Monitore, die gerade rot sind, bleiben draußen, bis sie wieder grün sind. Eine Website ohne Monitor in Kuma wird nur an ihren Startseiten geprüft. Ist die Liste nicht erreichbar, gilt dasselbe, dazu kommt eine Warnung.
+- `SMOKE_URL` nimmt eine weitere Adresse auf. `SMOKE_URL=aus` schaltet die Prüfung ab.
 - `SMOKE_CHECKS` ersetzt die Liste aus Kuma, als JSON mit denselben Angaben wie ein Keyword-Monitor: `[{"url": "https://…/suche", "keyword": "tx-solr-submit", "label": "Suche"}]`.
 - `SMOKE_URL_STAGING` gilt für Staging, mit Passwortschutz aus `SMOKE_HTTP_USER` und `SMOKE_HTTP_PASSWORD`.
 
 JavaScript-Fehler im Browser erscheinen als Warnung am Lauf. Ein Rollback lösen sie nicht aus, weil sie oft aus eingebundenen Diensten Dritter stammen.
 
-Ohne eingerichtete Prüfung läuft der Deploy wie vorher, nur ohne automatischen Rückfall.
 
 ## Sicherheit
 

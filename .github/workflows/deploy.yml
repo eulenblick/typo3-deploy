@@ -248,18 +248,29 @@ jobs:
 
       - name: Deployment
         if: env.DEPLOY_TARGET != 'unknown'
+        env:
+          # typo3:collect_sites writes the live sites that answer before the deploy.
+          SMOKE_SITES_FILE: ${{ env.DEPLOY_TARGET == 'production' && vars.SMOKE_URL != 'aus' && format('{0}/smoke-sites.txt', runner.temp) || '' }}
         run: |
           dep deploy "$DEPLOY_TARGET" -vvv ${{ inputs.update-refindex && '-o update_refindex=true' || '' }}
 
-      # Checks after the deploy, in Chromium: for production SMOKE_URL plus the
-      # keyword monitors from Uptime Kuma for its domain (checks-endpoint), or
-      # instead of them the JSON list in the variable SMOKE_CHECKS;
-      # SMOKE_URL_STAGING with basic auth for staging. If a check fails three times,
+      # Checks after the deploy, in Chromium. Production: the sites of the live
+      # release that answered before the deploy, SMOKE_URL if set, and the keyword
+      # monitors from Uptime Kuma for their domains (checks-endpoint) or instead
+      # the JSON list in SMOKE_CHECKS. SMOKE_URL=aus switches it off.
+      # Staging: SMOKE_URL_STAGING with basic auth. If a check fails three times,
       # dep rollback switches back to the previous release and the run fails.
       - name: Prüfung vorbereiten
         id: smoke
-        if: env.DEPLOY_TARGET == 'production' && (vars.SMOKE_CHECKS != '' || vars.SMOKE_URL != '') || env.DEPLOY_TARGET == 'staging' && vars.SMOKE_URL_STAGING != ''
+        if: env.DEPLOY_TARGET == 'production' && vars.SMOKE_URL != 'aus' || env.DEPLOY_TARGET == 'staging' && vars.SMOKE_URL_STAGING != ''
+        env:
+          SITES: ${{ runner.temp }}/smoke-sites.txt
+          HAS_VARS: ${{ vars.SMOKE_URL != '' || vars.SMOKE_CHECKS != '' }}
         run: |
+          if [ "$DEPLOY_TARGET" = production ] && [ ! -s "$SITES" ] && [ "$HAS_VARS" != true ]; then
+            echo "Keine erreichbare Site und kein SMOKE_URL - Prüfung nach dem Deploy entfällt"
+            exit 0
+          fi
           dir=vendor/eulenblick/typo3-deploy/smoke
           if [ ! -f "$dir/check.mjs" ]; then
             echo "::warning::eulenblick/typo3-deploy fehlt in vendor/ - Prüfung nach dem Deploy entfällt"
@@ -281,6 +292,7 @@ jobs:
         env:
           SMOKE_CHECKS: ${{ env.DEPLOY_TARGET == 'production' && vars.SMOKE_CHECKS || '' }}
           CHECKS_ENDPOINT: ${{ env.DEPLOY_TARGET == 'production' && inputs.checks-endpoint || '' }}
+          SMOKE_SITES_FILE: ${{ env.DEPLOY_TARGET == 'production' && format('{0}/smoke-sites.txt', runner.temp) || '' }}
           SMOKE_URL: ${{ env.DEPLOY_TARGET == 'staging' && vars.SMOKE_URL_STAGING || (env.DEPLOY_TARGET == 'production' && vars.SMOKE_URL || '') }}
           AUTH_USER: ${{ env.DEPLOY_TARGET == 'staging' && secrets.SMOKE_HTTP_USER || '' }}
           AUTH_PASSWORD: ${{ env.DEPLOY_TARGET == 'staging' && secrets.SMOKE_HTTP_PASSWORD || '' }}
