@@ -59,7 +59,22 @@ jobs:
       update-refindex: ${{ inputs.update_refindex || false }}
 ```
 
-`id-token: write` braucht die Prüfung nach dem Deploy, um ihre Checks zu laden (siehe unten). Renovate hält beide Verweise aktuell und setzt den Workflow auf den Commit der Version fest. Neue Versionen kommen dort als Update an und laufen durch die übliche Wartezeit.
+`id-token: write` braucht die Prüfung nach dem Deploy, um ihre Checks zu laden (siehe unten).
+
+Renovate hält beide Verweise aktuell und setzt den Workflow auf den Commit der Version fest. Diese Regel in der `renovate.json` des Projekts bringt Workflow und Rezept in einem Pull Request. Den mergt ein Mensch, denn der Merge auf `main` ist ein Live-Deploy:
+
+```json
+{
+    "description": "Workflow und Rezept von eulenblick/typo3-deploy gemeinsam, ohne Automerge: ein Merge auf main ist ein Live-Deploy",
+    "matchPackageNames": ["eulenblick/typo3-deploy"],
+    "groupName": "eulenblick/typo3-deploy",
+    "enabled": true,
+    "automerge": false,
+    "minimumReleaseAge": null
+}
+```
+
+`enabled` hebt `:disableMajorUpdates` für dieses Paket auf. Eine neue Hauptversion braucht oft eine Änderung im Aufruf, das CHANGELOG nennt sie.
 
 ## Was ein Projekt einstellt
 
