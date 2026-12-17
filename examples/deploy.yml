@@ -21,7 +21,7 @@ permissions:
 jobs:
   deploy:
     # Renovate pins this to the commit of the release (helpers:pinGitHubActionDigests).
-    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v2.1.0
+    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v2.1.1
     secrets: inherit
     with:
       update-refindex: ${{ inputs.update_refindex || false }}

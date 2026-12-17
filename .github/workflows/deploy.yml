@@ -195,12 +195,23 @@ jobs:
         run: |
           composer install --no-dev --no-ansi --no-interaction --no-scripts --prefer-dist --optimize-autoloader --ignore-platform-req='ext-*' --ignore-platform-req='lib-*'
 
+      # The warning names the packages, not a count: GitHub masks every value that
+      # equals a secret, and a count like 22 often equals SSH_PORT.
       - name: Sicherheitsprüfung der Pakete
         run: |
-          if ! composer audit --locked --no-dev --abandoned=ignore --format=plain > "$RUNNER_TEMP/audit.txt" 2>&1; then
-            echo "::warning::composer audit: $(grep -c '^Package:' "$RUNNER_TEMP/audit.txt" || true) Sicherheitshinweise - Details im Log dieses Schritts"
+          composer audit --locked --no-dev --abandoned=ignore --format=json > "$RUNNER_TEMP/audit.json" 2> "$RUNNER_TEMP/audit.err" || true
+          if ! jq -e . "$RUNNER_TEMP/audit.json" > /dev/null 2>&1; then
+            echo "::warning::composer audit lief nicht durch - Details im Log dieses Schritts"
+            cat "$RUNNER_TEMP/audit.err"
+            exit 0
           fi
-          cat "$RUNNER_TEMP/audit.txt"
+          packages=$(jq -r '.advisories | keys | join(", ")' "$RUNNER_TEMP/audit.json")
+          if [ -n "$packages" ]; then
+            echo "::warning::composer audit: Sicherheitshinweise für $packages - Details im Log dieses Schritts"
+            jq -r '.advisories | to_entries[] | .key as $p | .value[] | "\($p): \(.title) \(.link // "")"' "$RUNNER_TEMP/audit.json"
+          else
+            echo "composer audit: keine Sicherheitshinweise"
+          fi
 
       # Frontend build only with a package-lock.json; switch off with FRONTEND_BUILD=false.
       - name: Node.js installieren
@@ -301,7 +312,21 @@ jobs:
           (cd "$DIR" && npx playwright install --with-deps --only-shell chromium > /dev/null)
           if ! node "$DIR/check.mjs"; then
             echo "::error::Prüfung nach dem Deploy fehlgeschlagen - Rollback auf das vorige Release"
-            dep rollback "$DEPLOY_TARGET" -vvv
+            if dep rollback "$DEPLOY_TARGET" -vvv; then
+              echo "::error::Live läuft wieder auf dem vorigen Release, ${GITHUB_REF_NAME} trägt aber ${GITHUB_SHA::7}. Commit zurücknehmen (git revert), sonst deployt der nächste Push den Fehler erneut."
+              {
+                echo "## Rollback nach fehlgeschlagener Prüfung"
+                echo
+                echo "Live läuft wieder auf dem vorigen Release. Der Branch \`${GITHUB_REF_NAME}\` trägt aber den neuen Stand \`${GITHUB_SHA::7}\`."
+                echo "Diesen Commit zurücknehmen (\`git revert\`), sonst deployt der nächste Push oder Renovate-Merge den Fehler erneut."
+                echo "Schema-Änderungen aus diesem Lauf nimmt der Rollback nicht zurück."
+                echo
+                echo "Welche Prüfung scheiterte, steht im Log des Schritts „Prüfung nach dem Deploy“."
+              } >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::Rollback fehlgeschlagen - Live sofort von Hand prüfen (dep rollback $DEPLOY_TARGET)"
+              echo "## Rollback fehlgeschlagen - Live sofort von Hand prüfen" >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 1
           fi
 

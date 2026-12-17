@@ -53,7 +53,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v2.1.0
+    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v2.1.1
     secrets: inherit
     with:
       update-refindex: ${{ inputs.update_refindex || false }}
@@ -123,6 +123,8 @@ Chromium ruft nach dem Umschalten jede eingerichtete Adresse auf. Eine Prüfung 
 - `SMOKE_URL` nimmt eine weitere Adresse auf. `SMOKE_URL=aus` schaltet die Prüfung ab.
 - `SMOKE_CHECKS` ersetzt die Liste aus Kuma, als JSON mit denselben Angaben wie ein Keyword-Monitor: `[{"url": "https://…/suche", "keyword": "tx-solr-submit", "label": "Suche"}]`.
 - `SMOKE_URL_STAGING` gilt für Staging, mit Passwortschutz aus `SMOKE_HTTP_USER` und `SMOKE_HTTP_PASSWORD`.
+
+Nach einem Rollback läuft Live auf dem vorigen Release, der Branch trägt aber noch den neuen Stand. Die Zusammenfassung des Laufs sagt das. Den Commit dann zurücknehmen (`git revert`), sonst deployt der nächste Push oder Renovate-Merge den Fehler erneut. Schema-Änderungen nimmt der Rollback nicht zurück.
 
 JavaScript-Fehler im Browser erscheinen als Warnung am Lauf. Ein Rollback lösen sie nicht aus, weil sie oft aus eingebundenen Diensten Dritter stammen.
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.1 – 2026-12-17
+
+- Die Warnung aus `composer audit` nennt die betroffenen Pakete statt einer Zahl. GitHub hat die Zahl maskiert, sobald sie dem Wert eines Secrets glich (etwa `SSH_PORT`). Das Log des Schritts listet je Hinweis Paket, Titel und Link.
+- Nach einem Rollback steht in der Zusammenfassung des Laufs, dass Live auf dem vorigen Release läuft, der Branch aber den neuen Stand trägt und der Commit zurückgenommen werden muss. Scheitert der Rollback selbst, sagt der Lauf das ausdrücklich.
+
 ## 2.1.0 – 2026-12-17
 
 - Die Prüfung nach dem Deploy nimmt die Startseiten aller Sites, die vor dem Deploy erreichbar waren. Die Liste kommt aus den Site-Configs des laufenden Releases auf dem Server (neuer Task `typo3:collect_sites`). Bei Projekten mit mehreren Sites prüft der Deploy damit alle statt einer.
