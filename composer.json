@@ -1,0 +1,21 @@
+{
+    "name": "eulenblick/typo3-deploy",
+    "description": "Deployer recipe and post-deploy checks for TYPO3 projects of Eulenblick",
+    "type": "library",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Eulenblick",
+            "homepage": "https://www.agentur-eulenblick.de"
+        }
+    ],
+    "require": {
+        "php": ">=8.2"
+    },
+    "suggest": {
+        "deployer/deployer": "^7.5, installed globally in CI and on the developer machine"
+    },
+    "archive": {
+        "exclude": ["/tests", "/.github"]
+    }
+}

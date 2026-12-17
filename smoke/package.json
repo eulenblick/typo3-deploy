@@ -1,0 +1,12 @@
+{
+  "name": "typo3-deploy-smoke",
+  "private": true,
+  "type": "module",
+  "description": "Checks a deployed TYPO3 site in a real browser",
+  "scripts": {
+    "check": "node check.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.66.0"
+  }
+}

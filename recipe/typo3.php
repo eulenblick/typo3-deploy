@@ -1,0 +1,459 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * TYPO3 deployment recipe of Eulenblick, https://github.com/eulenblick/typo3-deploy
+ *
+ * Loaded from the project's deploy.php. Everything project specific comes from
+ * the .env that the workflow writes (hosts, paths, PHP binary) or from the
+ * project's deploy.local.php. Run dep from the project root.
+ */
+
+namespace Deployer;
+
+// Include base recipes
+require 'recipe/common.php';
+require 'contrib/cachetool.php';
+require 'contrib/rsync.php';
+
+// Load environment variables from .env if available
+$envFile = getcwd() . '/.env';
+if (file_exists($envFile)) {
+    $lines = file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    foreach ($lines as $line) {
+        if (strpos(trim($line), '#') === 0) continue; // Skip comments
+        if (strpos($line, '=') !== false) {
+            putenv(trim($line));
+        }
+    }
+}
+
+// Configure hosts from environment variables
+host('production')
+    ->set('hostname', getenv('SSH_HOST') ?: '')
+    ->set('remote_user', getenv('SSH_USER') ?: '')
+    ->set('port', (string)(getenv('SSH_PORT') ?: 22))
+    ->set('deploy_path', getenv('DEPLOY_PATH') ?: '');
+
+// Optional: Staging host (uses same credentials with different deploy path)
+if ((string)(getenv('DEPLOY_PATH_STAGING') ?: '') !== '') {
+    host('staging')
+        ->set('hostname', getenv('SSH_HOST') ?: '')
+        ->set('remote_user', getenv('SSH_USER') ?: '')
+        ->set('port', (string)(getenv('SSH_PORT') ?: 22))
+        ->set('deploy_path', getenv('DEPLOY_PATH_STAGING') ?: '');
+}
+
+set('http_user', getenv('HTTP_USER') ?: '');
+set('http_group', getenv('HTTP_GROUP') ?: '');
+
+// Pin the PHP binary used for TYPO3 CLI calls. On Hetzner Managed
+// Webhosting the system default "php" still resolves to a legacy
+// PHP 7.x build sometimes that TYPO3 v14 refuses to bootstrap. Hetzner names
+// versioned PHP binaries WITHOUT a dot: /usr/bin/php84 (= 8.4),
+// /usr/bin/php83 (= 8.3), …, plus optional ".wrp.cli" wrappers that
+// apply customer-side INI overrides. Override TYPO3_CLI_PHP via env
+// / GitHub Secrets when the host uses a different naming scheme or
+// when you want to opt into the wrapper variant.
+set('bin/php', getenv('TYPO3_CLI_PHP') ?: 'php84');
+set('typo3_cli_memory_limit', getenv('TYPO3_CLI_MEMORY_LIMIT') ?: '512M');
+set('bin/typo3', '{{bin/php}} -d memory_limit={{typo3_cli_memory_limit}} {{release_path}}/vendor/bin/typo3');
+
+// Set maximum number of releases
+set('keep_releases', 5);
+
+// Database dumps in shared/ to keep, counting the one of this deploy
+set('keep_db_backups', 3);
+
+// The reference index takes minutes to rebuild and only changes when records are written past the
+// DataHandler (SQL migrations, upgrade wizards, new relation fields). A nightly scheduler task keeps it
+// current; rebuild it during a deploy only on request: dep deploy production -o update_refindex=true
+set('update_refindex', false);
+
+// Since updating the ReferenceIndex takes a very long time for some projects, this value must be increased.
+set('default_timeout', 1200); // 20 minutes instead of the standard 5 minutes
+
+// Set TYPO3 docroot
+set('typo3_webroot', 'public');
+
+// Set shared directories
+$sharedDirectories = [
+    '{{typo3_webroot}}/fileadmin',
+    '{{typo3_webroot}}/typo3temp',
+    'Bewerbungen',
+    // Logs survive the deploy; config/system/additional.php rotates them daily
+    'var/log',
+    // eb_tracking datacenter IP list survives the deploy (ebtracking:update-ip-ranges)
+    'var/eb_tracking',
+    // TYPO3 docs (Deployment): locks and file sessions must be the same for old and new
+    // release, otherwise both run the scheduler or lose sessions while switching.
+    'var/lock',
+    'var/session',
+];
+set('shared_dirs', $sharedDirectories);
+
+// Set shared files
+$sharedFiles = [
+    '.env',
+    'config/system/settings.php',
+    '{{typo3_webroot}}/.htaccess',
+    '{{typo3_webroot}}/.user.ini',
+];
+set('shared_files', $sharedFiles);
+
+// Define all rsync excludes
+$exclude = [
+    // OS specific files
+    '.DS_Store',
+    'Thumbs.db',
+    // Project specific files and directories
+    '.ddev',
+    '.editorconfig',
+    '.fleet',
+    '.git*',
+    '.idea',
+    '.php-cs-fixer.dist.php',
+    '.vscode',
+    'auth.json',
+    'deploy.php',
+    'deploy.local.php',
+    '.hosts.yml',
+    '.gitlab-ci.yml',
+    'phpstan.neon',
+    'phpunit.xml',
+    'README*',
+    'rector.php',
+    'typoscript-lint.yml',
+    '/.deployment',
+    '/var',
+    '/**/Tests/*',
+    'dbv13.sql',
+    'fileadmin.tar.gz',
+    'README.md',
+    'fetchdatabase.sh',
+    '/renovate*.json',
+    // Build-only (wird in CI genutzt, läuft nicht am Server)
+    '.husky',
+    '/scripts',
+    'vite.config.js',
+    'eslint.config.js',
+    '.stylelintrc.json',
+    '.prettierrc.json',
+    '.prettierignore',
+    '.browserslistrc',
+    // Node.js / Playwright files
+    'node_modules',
+    'package.json',
+    'package-lock.json',
+    'playwright.config.ts',
+    '/tests/',
+    '/test-results/',
+    '/playwright-report/',
+    '/blob-report/',
+    '/playwright/.cache/',
+    '.playwright-cli',
+    'npm-debug.log*',
+    // GitHub Actions
+    '.github',
+    // CLAUDE.md (development documentation)
+    '.claude.md',
+    'CLAUDE.md',
+    // Environment and sync files (sensitive data)
+    '.env',
+    '.env.example',
+    'config.sh',
+    'sync.sh',
+    // Development only: project documentation
+    '/docs',
+    // Migration material (SQL dumps, CSV, old content) stays out of releases
+    '/migration',
+];
+
+set('rsync_exclude', $exclude);
+
+// Define rsync options. Computed when rsync runs, so deploy.local.php can still
+// change shared_dirs, shared_files or rsync_exclude (add('shared_dirs', [...])).
+set('rsync', fn () => [
+    'exclude' => array_merge(get('shared_dirs'), get('shared_files'), get('rsync_exclude')),
+    'exclude-file' => false,
+    'include' => [],
+    'include-file' => false,
+    'filter' => [],
+    'filter-file' => false,
+    'filter-perdir' => false,
+    'flags' => 'az',
+    'options' => ['delete'],
+    'timeout' => 300,
+]);
+set('rsync_src', './');
+
+// Mittwald hosts are jailed: /home/www/<user> is a symlink to the jail root,
+// so every path derived from {{deploy_path}} crosses a self-referential symlink.
+// rsync 3.5.0 runs into the kernel's 40-level limit while resolving it and
+// aborts with ELOOP. {{deploy_path}} has to keep that form because the web
+// server runs outside the jail and resolves only /home/www/<user>/..., so the
+// physical path is used for rsync alone. On a host without a jail pwd -P
+// returns the path unchanged, which makes this a no-op there.
+set('deploy_path_physical', function () {
+    return trim(run('cd {{deploy_path}} && pwd -P'));
+});
+set('rsync_dest', '{{deploy_path_physical}}/release');
+
+task('rsync:warmup', function () {
+    $config = get('rsync');
+
+    $source = '{{deploy_path_physical}}/current';
+    $destination = '{{deploy_path_physical}}/release';
+
+    if (test("[ -d $source ]")) {
+        run("rsync -{$config['flags']} {{rsync_options}}{{rsync_excludes}}{{rsync_includes}}{{rsync_filter}} $source/ $destination/");
+    } else {
+        writeln('<comment>No way to warmup rsync.</comment>');
+    }
+});
+
+// Use rsync to update code during deployment
+task('deploy:update_code', function () {
+    invoke('rsync:warmup');
+    invoke('rsync');
+});
+
+// Hetzner runs PHP as FCGI with opcache.revalidate_path=0 in a root-owned
+// php.ini (KonsoleH, no override possible). OPcache then validates the entry
+// script by the real path it resolved when it compiled it, so after the
+// symlink switch every FCGI process keeps running the release it started
+// with, including its baked-in __DIR__, until that file changes or the
+// process dies (eulenblick go-live 12.09.2026: release 10 answered for
+// 17 minutes after release 11 was linked; touching the new release did
+// nothing, touching the previous release's index.php switched the workers
+// within a second). So give the entry scripts of every other release a
+// fresh mtime once the new one is linked: OPcache sees the change, drops the
+// entry and compiles current/public/index.php from the new real path.
+desc('Touch the entry scripts of the other releases so OPcache recompiles the new one');
+task('opcache:touch_other_releases', function () {
+    // current_path, not release_path: the latter only exists during a deploy, the task
+    // also runs after a rollback.
+    $touch = 'for r in {{deploy_path}}/releases/*; do [ "$r" -ef {{current_path}} ] && continue; find "$r/{{typo3_webroot}}" -maxdepth 2 -name "*.php" -exec touch {} + 2>/dev/null; done; true';
+    run($touch);
+    // A worker that resolved current/ shortly before the switch still holds the
+    // previous release in PHP's realpath cache (realpath_cache_ttl = 120 s) and
+    // recompiles that tree again on the first touch. Touch once more after the
+    // TTL has passed - detached, so the deploy does not wait for it.
+    // trap "" HUP instead of nohup: some jailed hosts (viosys) ship no nohup.
+    run("sh -c 'trap \"\" HUP; sleep 150; " . $touch . "' < /dev/null > /dev/null 2>&1 &");
+});
+after('deploy:symlink', 'opcache:touch_other_releases');
+
+desc('Regenerate Composer autoload files on the remote server');
+task('composer:dump_autoload', function () {
+    run('cd {{release_path}} && {{bin/composer}} dump-autoload --no-scripts --no-dev --optimize');
+});
+
+// Note: this task is NOT auto-hooked into deploy:update_code because the
+// CI runner already ships an optimised autoloader inside the rsynced
+// vendor/ (composer install runs with --optimize-autoloader). Hetzner
+// shared hosting also exposes /usr/bin/php as a legacy PHP version that
+// makes composer 2.x exit 255 on the remote. Invoke this task manually
+// via "dep composer:dump_autoload" when you really need a server-side
+// re-dump (e.g. after hand-editing files inside a release).
+
+// TYPO3 tasks
+desc('Make database dump');
+task('typo3:database:export', function () {
+    // Skip on first deployment (no current release yet)
+    if (!test('[ -L {{deploy_path}}/current ]')) {
+        writeln('<comment>No current release found – skipping database export.</comment>');
+        return;
+    }
+
+    $timestamp = date('Ymd-His');
+    $dumpFile = "{{deploy_path}}/shared/dbbackup-{$timestamp}.sql.gz";
+
+    try {
+        // umask 077: the dump holds personal data, only the SSH user may read it.
+        run("umask 077 && bash -o pipefail -c '{{bin/typo3}} database:export | gzip > {$dumpFile}'");
+    } catch (\Throwable $e) {
+        // A partial dump is useless and only fills the disk.
+        run("rm -f {$dumpFile}");
+        writeln('<comment>Database export failed (non-fatal): ' . $e->getMessage() . '</comment>');
+    }
+
+    // Keep only the newest dumps instead of collecting one per deploy.
+    $skip = (int)get('keep_db_backups') + 1;
+    run("ls -1t {{deploy_path}}/shared/dbbackup-*.sql* 2>/dev/null | tail -n +{$skip} | xargs -r rm -f --");
+});
+desc('Flush page caches');
+task('typo3:cache_flush', function () {
+    run('{{bin/typo3}} cache:flush -g pages');
+});
+
+desc('Warm up caches');
+task('typo3:cache_warmup', function () {
+    run('{{bin/typo3}} cache:warmup');
+});
+
+desc('Set up all installed extensions');
+task('typo3:extension_setup', function () {
+    run('{{bin/typo3}} extension:setup');
+});
+
+desc('Fix folder structure');
+task('typo3:fix_folder_structure', function () {
+    run('{{bin/typo3}} install:fixfolderstructure');
+});
+
+desc('Update language files');
+task('typo3:language_update', function () {
+    // The translation server is sometimes slow or down; that must not stop a deploy.
+    try {
+        run('{{bin/typo3}} language:update');
+    } catch (\Throwable $e) {
+        writeln('<comment>language:update failed (non-fatal): ' . $e->getMessage() . '</comment>');
+    }
+});
+
+desc('Update database schema');
+task('typo3:update_database', function () {
+    run("{{bin/typo3}} database:updateschema '*.add,*.change'");
+});
+
+// Hints after the schema update. Not fatal, but visible: GitHub shows lines starting
+// with ::warning:: as annotations on the run. The scheduler list is filtered on the
+// server, because task arguments can hold tokens and must not end up in the CI log.
+desc('Warn about pending upgrade wizards');
+task('typo3:check_wizards', function () {
+    $list = run('{{bin/typo3}} upgrade:list --no-ansi 2>&1 || true');
+    if (!str_contains($list, 'No wizards available')) {
+        output()->writeln('::warning::TYPO3 upgrade wizards pending on ' . currentHost()->getAlias()
+            . ' - run them by hand: dep typo3:upgrade_all ' . currentHost()->getAlias());
+        writeln($list);
+    }
+});
+
+desc('Warn when no scheduler task rebuilds the reference index');
+task('typo3:check_refindex_task', function () {
+    $count = (int)trim(run("{{bin/typo3}} scheduler:list --no-ansi 2>/dev/null | tr -d '\\n' | grep -o 'referenceindex:update' | wc -l || true"));
+    if ($count === 0) {
+        output()->writeln('::warning::No scheduler task runs referenceindex:update on ' . currentHost()->getAlias()
+            . ' - the deploy no longer rebuilds it (set update_refindex or add the task).');
+    }
+});
+
+desc('Update reference index');
+task('typo3:update_reference_index', function () {
+    run("{{bin/typo3}} referenceindex:update");
+});
+
+desc('Execute upgrade wizards');
+task('typo3:upgrade_all', function () {
+    // Manual only ("dep typo3:upgrade_all production"), not hooked into deploy.
+    run('{{bin/typo3}} upgrade:run all --confirm all');
+});
+
+task('correct_permissions', function () {
+    run('find {{release_path}} -type d -not -path "{{release_path}}/vendor/bin*" -print0 | xargs -0 chmod 0755');
+    run('find {{release_path}} -type f -not -path "{{release_path}}/vendor/bin*" -print0 | xargs -0 chmod 0644');
+});
+
+// A shared file that does not exist in shared/ yet would be created empty by
+// deploy:shared (rsync leaves it out of the release). For a .htaccess that means
+// a broken site. So fill it once from the live release - or, on a first deploy,
+// from the repo state that rsync would have shipped.
+desc('Fill missing shared files from the live release or the repository');
+task('deploy:seed_shared_files', function () {
+    foreach (get('shared_files') as $file) {
+        $shared = "{{deploy_path}}/shared/$file";
+        if (test("[ -e $shared ]")) {
+            continue;
+        }
+        if (test("[ -f {{deploy_path}}/current/$file ]")) {
+            run("mkdir -p $(dirname $shared) && cp -pL {{deploy_path}}/current/$file $shared");
+            writeln("<comment>Seeded $file from the live release.</comment>");
+        } elseif (file_exists(parse($file)) && !str_starts_with(parse($file), '.env') && !str_contains($file, 'settings.php')) {
+            run("mkdir -p $(dirname $shared)");
+            upload(parse($file), $shared);
+            writeln("<comment>Seeded $file from the repository.</comment>");
+        }
+    }
+});
+before('deploy:shared', 'deploy:seed_shared_files');
+
+// Register TYPO3 tasks. Named tasks, so deploy.local.php can hook in with
+// before()/after() on any of them, e.g. after('typo3:update_database', 'my:task').
+desc('TYPO3 steps before the symlink switch');
+task('typo3:before_symlink', function () {
+    // 1. Backup-Operationen
+    invoke('typo3:database:export');
+
+    // 2. Strukturelle Änderungen
+    invoke('typo3:fix_folder_structure');
+    invoke('correct_permissions');
+
+    // 3. Extensions und Datenbank
+    invoke('typo3:extension_setup');
+    invoke('typo3:update_database');
+
+    // 5. Datenoperationen
+    if (filter_var(get('update_refindex'), FILTER_VALIDATE_BOOLEAN)) {
+        invoke('typo3:update_reference_index');
+    }
+    invoke('typo3:language_update');
+    invoke('typo3:check_wizards');
+    invoke('typo3:check_refindex_task');
+
+    // 6. Cache-Operationen vor dem Symlink
+    invoke('typo3:cache_warmup');
+});
+before('deploy:symlink', 'typo3:before_symlink');
+
+// Cache-Operationen nach dem Symlink
+after('deploy:symlink', 'typo3:cache_flush');
+
+// Main deployment task
+desc('Deploy TYPO3 project');
+task('deploy', [
+    'deploy:prepare',
+    'deploy:publish',
+]);
+
+// PHP workers that still run the old release (realpath cache, up to ~150 s after
+// the switch) render pages with the old Vite manifest and write them into the
+// page cache for 24 h. Flush the page cache again once all workers have
+// switched. Detached, so the deploy does not wait for it.
+desc('Flush the page cache again after all PHP workers run the new release');
+task('typo3:cache_flush_late', function () {
+    run("sh -c 'trap \"\" HUP; sleep 160; {{bin/php}} -d memory_limit={{typo3_cli_memory_limit}} {{current_path}}/vendor/bin/typo3 cache:flush -g pages' < /dev/null > {{deploy_path}}/.dep/cache_flush_late.log 2>&1 &");
+});
+after('deploy:symlink', 'typo3:cache_flush_late');
+
+// Vite file names carry a content hash, and rsync --delete drops the files of the
+// last build. HTML cached before the deploy (page cache, browsers and proxies keep
+// it up to 24 h) still points to them. Copy the files of the live release's
+// manifest into the new release, without overwriting, so those pages keep their
+// CSS and JS. Only the live manifest is read, so older builds do not pile up.
+desc('Keep the Vite assets of the live release for pages cached before the deploy');
+task('vite:keep_previous_assets', function () {
+    $from = '{{deploy_path}}/current/{{typo3_webroot}}/_assets/vite';
+    $to = '{{release_path}}/{{typo3_webroot}}/_assets/vite';
+    if (!test("[ -f $from/.vite/manifest.json ] && [ -d $to/assets ]")) {
+        writeln('<comment>No Vite manifest in the live release, nothing to keep.</comment>');
+        return;
+    }
+    $copy = 'cd ' . $from . ' && grep -oE \'"assets/[^"]+"\' .vite/manifest.json | tr -d \'"\' | sort -u'
+        . ' | while read -r f; do for x in "$f" "$f.br" "$f.gz"; do'
+        . ' [ -f "$x" ] && [ ! -e "' . $to . '/$x" ] && cp -p "$x" "' . $to . '/$x"; done; done; true';
+    run($copy);
+});
+after('deploy:update_code', 'vite:keep_previous_assets');
+
+// Unlock on failed deployment
+after('deploy:failed', 'deploy:unlock');
+
+// After a rollback the same OPcache and page cache problems apply as after a deploy.
+desc('Flush the page cache of the release that is live after a rollback');
+task('typo3:cache_flush_current', function () {
+    run('{{bin/php}} -d memory_limit={{typo3_cli_memory_limit}} {{current_path}}/vendor/bin/typo3 cache:flush -g pages');
+});
+after('rollback', 'opcache:touch_other_releases');
+after('rollback', 'typo3:cache_flush_current');

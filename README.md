@@ -1,0 +1,135 @@
+# typo3-deploy
+
+Mit diesem Repository bringen wir bei Eulenblick die TYPO3-Websites unserer Kundinnen und Kunden live. Es enthält das Deployer-Rezept, den GitHub-Workflow, den jedes Projekt aufruft, und eine Prüfung, die nach jedem Live-Gang im Browser nachsieht, ob die Seite läuft.
+
+Lange hatte jedes Projekt seine eigene Kopie davon. Jede Kopie entstand mit dem Projekt und bekam die Verbesserungen, die zu ihrer Zeit dazukamen: Datenbanksicherungen mit Rotation, feste Host-Keys, der Umgang mit OPcache bei einzelnen Hostern. Im Dezember 2026 haben wir alle 28 Projekte auf einen Stand gebracht. Damit das so bleibt, liegt dieser Stand jetzt hier, an einer Stelle.
+
+## So läuft ein Live-Gang ab
+
+1. Ein Push auf `main` (Live) oder `staging` startet den Workflow im Projekt. Live-Gänge, die jemand vorher abnehmen soll, starten wir stattdessen von Hand.
+2. GitHub baut das Projekt: Composer-Pakete, Frontend mit Vite. `composer audit` meldet bekannte Sicherheitslücken in den Paketen als Warnung am Lauf.
+3. Deployer legt auf dem Server ein neues Release-Verzeichnis an und überträgt den Build per rsync. Die laufende Seite bleibt davon unberührt.
+4. Vor dem Umschalten sichert Deployer die Datenbank (gzip, die letzten drei Stände bleiben), richtet die Extensions ein, ergänzt das Datenbankschema und wärmt die Caches vor.
+5. Ein Symlink schaltet die Website auf das neue Release um. Danach leert Deployer den Seiten-Cache und sorgt dafür, dass PHP den neuen Code lädt.
+6. Chromium ruft die Seite auf und prüft sie. Schlägt eine Prüfung dreimal fehl, schaltet `dep rollback` auf das vorige Release zurück und der Lauf wird rot.
+
+Fünf Releases bleiben auf dem Server liegen. Ein Rollback dauert damit wenige Sekunden.
+
+Das Datenbankschema ergänzen wir nur (`*.add`, `*.change`). Spalten und Tabellen löscht der Deploy nie. Upgrade-Wizards starten wir von Hand. Manche bauen Daten um, und das wollen wir vorher sehen. Stehen Wizards offen, zeigt GitHub eine Warnung am Lauf.
+
+## In ein Projekt einbinden
+
+Das Paket in die `composer.json` des Projekts aufnehmen:
+
+```json
+"repositories": [
+    {
+        "type": "vcs",
+        "url": "https://github.com/eulenblick/typo3-deploy.git",
+        "no-api": true
+    }
+],
+"require": {
+    "eulenblick/typo3-deploy": "^1.0"
+}
+```
+
+Die `deploy.php` im Projekt lädt das Rezept und danach die Besonderheiten des Projekts ([examples/deploy.php](examples/deploy.php)):
+
+```php
+require __DIR__ . '/vendor/eulenblick/typo3-deploy/recipe/typo3.php';
+
+if (file_exists(__DIR__ . '/deploy.local.php')) {
+    require __DIR__ . '/deploy.local.php';
+}
+```
+
+Der Workflow im Projekt ruft den Workflow aus diesem Repository auf ([examples/deploy.yml](examples/deploy.yml)):
+
+```yaml
+jobs:
+  deploy:
+    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v1.0.0
+    secrets: inherit
+    with:
+      update-refindex: ${{ inputs.update_refindex || false }}
+```
+
+Renovate hält beide Verweise aktuell und setzt den Workflow auf den Commit der Version fest. Neue Versionen kommen dort als Update an und laufen durch die übliche Wartezeit.
+
+## Was ein Projekt einstellt
+
+Zugangsdaten liegen als Secrets im jeweiligen Projekt-Repository.
+
+| Name | Art | Wofür |
+|---|---|---|
+| `SSH_PRIVATE_KEY`, `SSH_HOST`, `SSH_USER`, `SSH_PORT` | Secret | Zugang zum Server |
+| `DEPLOY_PATH`, `DEPLOY_PATH_STAGING` | Secret | Zielverzeichnis Live und Staging; ohne `DEPLOY_PATH_STAGING` gibt es kein Staging |
+| `HTTP_USER`, `HTTP_GROUP` | Secret | Benutzer und Gruppe des Webservers |
+| `EB_PACKAGES_TOKEN` | Secret | Lesezugriff auf private Pakete bei GitHub |
+| `COMPOSER_AUTH`, `DKD_PACKAGIST_TOKEN` | Secret | Zugang zu weiteren Paketquellen |
+| `FONTAWESOME_NPM_AUTH_TOKEN` | Secret | FontAwesome Pro im Frontend-Build |
+| `SMOKE_HTTP_USER`, `SMOKE_HTTP_PASSWORD` | Secret | Passwortschutz von Staging für die Prüfung |
+| `TYPO3_CLI_PHP` | Variable | PHP auf dem Server, wenn es nicht `php84` heißt |
+| `SSH_KNOWN_HOSTS` | Variable | feste Host-Keys, siehe unten |
+| `SSH_JUMP` | Variable | Verbindung über einen Sprung-Host mit fester Adresse |
+| `PRODUCTION_MANUAL` | Variable | `true`: Live nur per „Run workflow“ auf `main` |
+| `FRONTEND_BUILD` | Variable | `false`: kein Frontend-Build |
+| `SMOKE_URL`, `SMOKE_CHECKS`, `SMOKE_URL_STAGING` | Variable | Prüfung nach dem Deploy, siehe unten |
+
+Für Projekte mit besonderem Aufbau kennt der Workflow diese Eingaben:
+
+| Eingabe | Wofür |
+|---|---|
+| `update-refindex` | Referenzindex in diesem Lauf neu aufbauen |
+| `typo3-cli-php` | PHP auf dem Server, hat Vorrang vor der Variable |
+| `private-checkouts` | weitere private Repositories auschecken, je Zeile `owner/repo pfad [ref]` |
+| `environment`, `deploy-target`, `dotenv-vars` | mehrere Instanzen aus einem Repository, je Instanz ein GitHub-Environment |
+| `before-deploy` | Befehl direkt vor `dep deploy`, mit den Werten der `.env` |
+| `php-version`, `node-version` | Versionen im Build, Standard 8.4 und 24 |
+
+## Besonderheiten eines Projekts
+
+Was nur ein Projekt braucht, steht in seiner `deploy.local.php`: zusätzliche geteilte Ordner, eigene Ausschlüsse für rsync, eigene Schritte. Eigene Schritte vor dem Umschalten hängen an `typo3:before_symlink`, dann laufen sie nach dem Schema-Update. Ein Beispiel liegt in [examples/deploy.local.php](examples/deploy.local.php).
+
+Fehlt eine Datei, die das Projekt als geteilte Datei führt (etwa `public/.htaccess`), übernimmt der Deploy sie einmal aus dem laufenden Release. Beim allerersten Deploy kommt sie aus dem Repository.
+
+## Prüfung nach dem Deploy
+
+Chromium ruft nach dem Umschalten jede eingerichtete Adresse auf. Eine Prüfung besteht, wenn die Seite mit 2xx antwortet, keine TYPO3- oder PHP-Fehlerseite zeigt und den erwarteten Begriff enthält.
+
+- `SMOKE_URL` prüft eine Adresse, meist die Startseite.
+- `SMOKE_CHECKS` ist eine JSON-Liste mit denselben Angaben wie ein Keyword-Monitor in Uptime Kuma: `[{"url": "https://…/suche", "keyword": "tx-solr-submit", "label": "Suche"}]`. So prüft der Deploy vor dem Live-Gang genau das, was das Monitoring danach überwacht.
+- `SMOKE_URL_STAGING` gilt für Staging, mit Passwortschutz aus `SMOKE_HTTP_USER` und `SMOKE_HTTP_PASSWORD`.
+
+JavaScript-Fehler im Browser erscheinen als Warnung am Lauf. Ein Rollback lösen sie nicht aus, weil sie oft aus eingebundenen Diensten Dritter stammen.
+
+Ohne eingerichtete Prüfung läuft der Deploy wie vorher, nur ohne automatischen Rückfall.
+
+## Sicherheit
+
+Dieses Repository ist öffentlich. Zugangsdaten, Servernamen und alles, was ein Kundenprojekt ausmacht, stehen in dessen privatem Repository.
+
+Die Host-Keys der Server stehen fest in der Variable `SSH_KNOWN_HOSTS`, im Format `deploy-ziel ssh-ed25519 AAAA…`. Der Deploy bricht ab, bevor er etwas schreibt, wenn sich ein Server mit einem anderen Schlüssel meldet. Ohne die Variable liest `ssh-keyscan` den Schlüssel beim Verbinden.
+
+Alle Actions sind auf Commits festgelegt. Änderungen an diesem Repository erreichen ein Projekt erst, wenn Renovate sie dort als Update einspielt.
+
+Das Datenbank-Backup vor jedem Deploy liegt im geteilten Verzeichnis auf dem Server, lesbar nur für den SSH-Benutzer.
+
+## Lokal deployen
+
+```sh
+composer global require deployer/deployer:^7
+composer install
+dep deploy staging
+```
+
+Die Zugangsdaten liest das Rezept aus der `.env` im Projektverzeichnis. Dort stehen dieselben Werte, die der Workflow aus den Secrets schreibt.
+
+## Versionen
+
+Wir vergeben Versionen nach [Semantic Versioning](https://semver.org/lang/de/). Was sich geändert hat, steht im [CHANGELOG](CHANGELOG.md).
+
+## Lizenz
+
+MIT, siehe [LICENSE](LICENSE). Wer das Rezept für eigene TYPO3-Projekte nutzen möchte: gern. Es folgt unserer Arbeitsweise. Was bei euch anders läuft, gehört in die `deploy.local.php`.

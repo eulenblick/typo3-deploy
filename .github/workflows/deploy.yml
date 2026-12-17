@@ -1,0 +1,290 @@
+# Deploys a TYPO3 project with the recipe from this repository.
+#
+# Called from the project's .github/workflows/deploy.yml (see examples/deploy.yml).
+# Secrets and variables come from the calling repository (secrets: inherit).
+name: TYPO3 Deploy
+
+on:
+  workflow_call:
+    inputs:
+      update-refindex:
+        description: 'Rebuild the reference index during this deploy'
+        type: boolean
+        default: false
+      typo3-cli-php:
+        description: 'PHP binary on the server, overrides the variable TYPO3_CLI_PHP'
+        type: string
+        default: ''
+      environment:
+        description: 'GitHub environment for this run (projects with several instances)'
+        type: string
+        default: ''
+      deploy-target:
+        description: 'Deployer host; empty = production on main, staging on staging'
+        type: string
+        default: ''
+      dotenv-vars:
+        description: 'Further repository or environment variables for the .env, separated by spaces'
+        type: string
+        default: ''
+      private-checkouts:
+        description: 'Private repositories to check out with EB_PACKAGES_TOKEN, one "owner/repo path [ref]" per line'
+        type: string
+        default: ''
+      before-deploy:
+        description: 'Shell command run right before dep deploy (DEPLOY_TARGET is set)'
+        type: string
+        default: ''
+      php-version:
+        type: string
+        default: '8.4'
+      node-version:
+        type: string
+        default: '24'
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-${{ github.repository }}-${{ inputs.environment || github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      # Repository variable PRODUCTION_MANUAL=true: a push to main does not deploy,
+      # production only via "Run workflow" on main. Staging deploys on every push.
+      - name: Setze DEPLOY_TARGET
+        env:
+          PRODUCTION_MANUAL: ${{ vars.PRODUCTION_MANUAL }}
+          FIXED_TARGET: ${{ inputs.deploy-target }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ -n "$FIXED_TARGET" ]; then
+            echo "DEPLOY_TARGET=$FIXED_TARGET" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_REF_NAME" = "main" ]; then
+            if [ "$PRODUCTION_MANUAL" = "true" ] && [ "$EVENT" != "workflow_dispatch" ]; then
+              echo "::notice::PRODUCTION_MANUAL=true: Push auf main deployt nicht. Live: Actions → Deploy → Run workflow auf main."
+              echo "DEPLOY_TARGET=unknown" >> "$GITHUB_ENV"
+            else
+              echo "DEPLOY_TARGET=production" >> "$GITHUB_ENV"
+            fi
+          elif [ "$GITHUB_REF_NAME" = "staging" ]; then
+            echo "DEPLOY_TARGET=staging" >> "$GITHUB_ENV"
+          else
+            echo "DEPLOY_TARGET=unknown" >> "$GITHUB_ENV"
+          fi
+
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: true
+
+      # The token reaches git through a credential helper, never through the command line.
+      - name: Private Repositories auschecken
+        if: inputs.private-checkouts != ''
+        env:
+          EB_PACKAGES_TOKEN: ${{ secrets.EB_PACKAGES_TOKEN }}
+          CHECKOUTS: ${{ inputs.private-checkouts }}
+        run: |
+          helper='!f() { echo username=x-access-token; echo "password=$EB_PACKAGES_TOKEN"; }; f'
+          while read -r repo path ref; do
+            [ -z "$repo" ] && continue
+            git -c credential.helper="$helper" clone --quiet --depth 1 ${ref:+--branch "$ref"} \
+              "https://github.com/$repo.git" "$path"
+            echo "$repo → $path"
+          done <<< "$CHECKOUTS"
+
+      - name: Installiere PHP und Composer
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ inputs.php-version }}
+          extensions: mbstring, intl
+
+      - name: Installiere Deployer
+        run: |
+          composer global require deployer/deployer:^7
+          echo "$HOME/.composer/vendor/bin" >> "$GITHUB_PATH"
+
+      - name: SSH-Agent starten und Schlüssel hinzufügen
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      # Host keys come from the variable SSH_KNOWN_HOSTS: one line
+      # "deploy-ziel ssh-ed25519 AAAA…" for the server (HostKeyAlias, valid whether
+      # SSH_HOST is a name or an IP) and, with a jump host, one line for that host.
+      # Without the variable ssh-keyscan trusts whoever answers first.
+      # SSH_JUMP routes the connection through a jump host with a fixed address,
+      # for hosters that only accept known source addresses.
+      - name: Known Hosts und Sprung einrichten
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_JUMP: ${{ vars.SSH_JUMP }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          {
+            echo "Host $SSH_HOST"
+            if [ -n "$SSH_KNOWN_HOSTS" ]; then
+              echo "  HostKeyAlias deploy-ziel"
+              echo "  StrictHostKeyChecking yes"
+            fi
+            if [ -n "$SSH_JUMP" ]; then
+              echo "  ProxyJump $SSH_JUMP"
+            fi
+          } >> ~/.ssh/config
+          chmod 600 ~/.ssh/config
+          if [ -n "$SSH_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$SSH_KNOWN_HOSTS" >> ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "${SSH_PORT:-22}" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          fi
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: .env für Deployer erzeugen
+        env:
+          ALL_VARS: ${{ toJSON(vars) }}
+          EXTRA_VARS: ${{ inputs.dotenv-vars }}
+        run: |
+          {
+            echo "SSH_HOST=${{ secrets.SSH_HOST }}"
+            echo "SSH_USER=${{ secrets.SSH_USER }}"
+            echo "SSH_PORT=${{ secrets.SSH_PORT }}"
+            echo "DEPLOY_PATH=${{ secrets.DEPLOY_PATH }}"
+            echo "DEPLOY_PATH_STAGING=${{ secrets.DEPLOY_PATH_STAGING }}"
+            echo "HTTP_USER=${{ secrets.HTTP_USER }}"
+            echo "HTTP_GROUP=${{ secrets.HTTP_GROUP }}"
+            echo "TYPO3_CLI_PHP=${{ inputs.typo3-cli-php || vars.TYPO3_CLI_PHP || secrets.TYPO3_CLI_PHP }}"
+            for name in $EXTRA_VARS; do
+              echo "$name=$(jq -r --arg n "$name" '.[$n] // ""' <<< "$ALL_VARS")"
+            done
+          } > .env
+
+      # Private packages: EB_PACKAGES_TOKEN for GitHub repositories, COMPOSER_AUTH
+      # (full JSON) and DKD_PACKAGIST_TOKEN for other registries. Each one is optional.
+      - name: Composer-Zugänge einrichten
+        env:
+          EB_PACKAGES_TOKEN: ${{ secrets.EB_PACKAGES_TOKEN }}
+          DKD_PACKAGIST_TOKEN: ${{ secrets.DKD_PACKAGIST_TOKEN }}
+          COMPOSER_AUTH_SECRET: ${{ secrets.COMPOSER_AUTH }}
+        run: |
+          if [ -n "$EB_PACKAGES_TOKEN" ]; then
+            composer config --global github-oauth.github.com "$EB_PACKAGES_TOKEN"
+          fi
+          if [ -n "$DKD_PACKAGIST_TOKEN" ]; then
+            composer config --global --auth http-basic.dkd-internet-service.repo.packagist.com token "$DKD_PACKAGIST_TOKEN"
+          fi
+          if [ -n "$COMPOSER_AUTH_SECRET" ]; then
+            echo "COMPOSER_AUTH<<EOF_AUTH" >> "$GITHUB_ENV"
+            echo "$COMPOSER_AUTH_SECRET" >> "$GITHUB_ENV"
+            echo "EOF_AUTH" >> "$GITHUB_ENV"
+          fi
+
+      # Only missing PHP extensions are ignored; the runner checks the PHP version.
+      - name: Abhängigkeiten installieren
+        run: |
+          composer install --no-dev --no-ansi --no-interaction --no-scripts --prefer-dist --optimize-autoloader --ignore-platform-req='ext-*' --ignore-platform-req='lib-*'
+
+      - name: Sicherheitsprüfung der Pakete
+        run: |
+          if ! composer audit --locked --no-dev --abandoned=ignore --format=plain > "$RUNNER_TEMP/audit.txt" 2>&1; then
+            echo "::warning::composer audit: $(grep -c '^Package:' "$RUNNER_TEMP/audit.txt" || true) Sicherheitshinweise - Details im Log dieses Schritts"
+          fi
+          cat "$RUNNER_TEMP/audit.txt"
+
+      # Frontend build only with a package-lock.json; switch off with FRONTEND_BUILD=false.
+      - name: Node.js installieren
+        if: vars.FRONTEND_BUILD != 'false' && hashFiles('package-lock.json') != ''
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: 'npm'
+
+      - name: FontAwesome Pro .npmrc konfigurieren
+        if: vars.FRONTEND_BUILD != 'false' && hashFiles('package-lock.json') != ''
+        env:
+          FONTAWESOME_NPM_AUTH_TOKEN: ${{ secrets.FONTAWESOME_NPM_AUTH_TOKEN }}
+        run: |
+          if [ -n "$FONTAWESOME_NPM_AUTH_TOKEN" ]; then
+            echo "@fortawesome:registry=https://npm.fontawesome.com/" >> ~/.npmrc
+            echo "//npm.fontawesome.com/:_authToken=$FONTAWESOME_NPM_AUTH_TOKEN" >> ~/.npmrc
+          fi
+
+      - name: Frontend-Dependencies installieren
+        if: vars.FRONTEND_BUILD != 'false' && hashFiles('package-lock.json') != ''
+        run: npm ci --no-audit --no-fund
+
+      - name: Vite-Cache wiederherstellen
+        if: vars.FRONTEND_BUILD != 'false' && hashFiles('package-lock.json') != ''
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: node_modules/.vite
+          key: ${{ runner.os }}-vite-${{ hashFiles('vite*.config.*', 'package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-vite-
+
+      - name: Vite-Build erzeugen
+        if: vars.FRONTEND_BUILD != 'false' && hashFiles('package-lock.json') != ''
+        run: npm run build
+
+      # Runs with the values of the .env exported (e.g. INSTANCE from dotenv-vars).
+      - name: Projektschritt vor dem Deploy
+        if: inputs.before-deploy != '' && env.DEPLOY_TARGET != 'unknown'
+        env:
+          BEFORE_DEPLOY: ${{ inputs.before-deploy }}
+        run: |
+          set -a; . ./.env; set +a
+          bash -e -c "$BEFORE_DEPLOY"
+
+      - name: Deployment
+        if: env.DEPLOY_TARGET != 'unknown'
+        run: |
+          dep deploy "$DEPLOY_TARGET" -vvv ${{ inputs.update-refindex && '-o update_refindex=true' || '' }}
+
+      # Checks after the deploy, in Chromium: SMOKE_CHECKS (JSON list from the
+      # Uptime Kuma keyword monitors) and SMOKE_URL for production,
+      # SMOKE_URL_STAGING with basic auth for staging. If a check fails three times,
+      # dep rollback switches back to the previous release and the run fails.
+      - name: Prüfung vorbereiten
+        id: smoke
+        if: env.DEPLOY_TARGET == 'production' && (vars.SMOKE_CHECKS != '' || vars.SMOKE_URL != '') || env.DEPLOY_TARGET == 'staging' && vars.SMOKE_URL_STAGING != ''
+        run: |
+          dir=vendor/eulenblick/typo3-deploy/smoke
+          if [ ! -f "$dir/check.mjs" ]; then
+            echo "::warning::eulenblick/typo3-deploy fehlt in vendor/ - Prüfung nach dem Deploy entfällt"
+            exit 0
+          fi
+          npm ci --prefix "$dir" --no-audit --no-fund
+          echo "playwright=$(jq -r '.packages["node_modules/playwright"].version' "$dir/package-lock.json")" >> "$GITHUB_OUTPUT"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Browser-Cache
+        if: steps.smoke.outputs.dir != ''
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ steps.smoke.outputs.playwright }}
+
+      - name: Prüfung nach dem Deploy
+        if: steps.smoke.outputs.dir != ''
+        env:
+          SMOKE_CHECKS: ${{ env.DEPLOY_TARGET == 'production' && vars.SMOKE_CHECKS || '' }}
+          SMOKE_URL: ${{ env.DEPLOY_TARGET == 'staging' && vars.SMOKE_URL_STAGING || (env.DEPLOY_TARGET == 'production' && vars.SMOKE_URL || '') }}
+          AUTH_USER: ${{ env.DEPLOY_TARGET == 'staging' && secrets.SMOKE_HTTP_USER || '' }}
+          AUTH_PASSWORD: ${{ env.DEPLOY_TARGET == 'staging' && secrets.SMOKE_HTTP_PASSWORD || '' }}
+          DIR: ${{ steps.smoke.outputs.dir }}
+        run: |
+          (cd "$DIR" && npx playwright install --with-deps --only-shell chromium > /dev/null)
+          if ! node "$DIR/check.mjs"; then
+            echo "::error::Prüfung nach dem Deploy fehlgeschlagen - Rollback auf das vorige Release"
+            dep rollback "$DEPLOY_TARGET" -vvv
+            exit 1
+          fi
+
+      # A cancelled or failed run leaves .dep/deploy.lock behind and blocks the next deploy.
+      - name: Deploy-Lock bei Fehler lösen
+        if: (failure() || cancelled()) && env.DEPLOY_TARGET != 'unknown'
+        run: dep deploy:unlock "$DEPLOY_TARGET" || true

@@ -1,0 +1,21 @@
+name: Deploy
+
+on:
+  push:
+    branches:
+      - main
+      - staging
+  workflow_dispatch:
+    inputs:
+      update_refindex:
+        description: 'Referenzindex aktualisieren (nur nach Datenmigrationen, dauert einige Minuten)'
+        type: boolean
+        default: false
+
+jobs:
+  deploy:
+    # Renovate pins this to the commit of the release (helpers:pinGitHubActionDigests).
+    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v1.0.0
+    secrets: inherit
+    with:
+      update-refindex: ${{ inputs.update_refindex || false }}
