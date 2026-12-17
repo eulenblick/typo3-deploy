@@ -12,10 +12,16 @@ on:
         type: boolean
         default: false
 
+# id-token: the check after the deploy loads its list of checks with the
+# run's OIDC token (see README).
+permissions:
+  contents: read
+  id-token: write
+
 jobs:
   deploy:
     # Renovate pins this to the commit of the release (helpers:pinGitHubActionDigests).
-    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v1.0.0
+    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v2.0.0
     secrets: inherit
     with:
       update-refindex: ${{ inputs.update_refindex || false }}

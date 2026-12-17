@@ -41,9 +41,16 @@ on:
       node-version:
         type: string
         default: '24'
+      checks-endpoint:
+        description: 'Source of the checks from Uptime Kuma, used when the variable SMOKE_CHECKS is empty; empty = off'
+        type: string
+        default: 'https://dienste.eulen.dev/pruefliste'
 
+# id-token: the check after the deploy identifies itself with the run's OIDC token
+# when it loads the list of checks. The calling workflow must grant it as well.
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   deploy:
@@ -77,7 +84,7 @@ jobs:
           fi
 
       - name: Checkout Code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
@@ -198,7 +205,7 @@ jobs:
       # Frontend build only with a package-lock.json; switch off with FRONTEND_BUILD=false.
       - name: Node.js installieren
         if: vars.FRONTEND_BUILD != 'false' && hashFiles('package-lock.json') != ''
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
           cache: 'npm'
@@ -219,7 +226,7 @@ jobs:
 
       - name: Vite-Cache wiederherstellen
         if: vars.FRONTEND_BUILD != 'false' && hashFiles('package-lock.json') != ''
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: node_modules/.vite
           key: ${{ runner.os }}-vite-${{ hashFiles('vite*.config.*', 'package-lock.json') }}
@@ -244,8 +251,9 @@ jobs:
         run: |
           dep deploy "$DEPLOY_TARGET" -vvv ${{ inputs.update-refindex && '-o update_refindex=true' || '' }}
 
-      # Checks after the deploy, in Chromium: SMOKE_CHECKS (JSON list from the
-      # Uptime Kuma keyword monitors) and SMOKE_URL for production,
+      # Checks after the deploy, in Chromium: for production SMOKE_URL plus the
+      # keyword monitors from Uptime Kuma for its domain (checks-endpoint), or
+      # instead of them the JSON list in the variable SMOKE_CHECKS;
       # SMOKE_URL_STAGING with basic auth for staging. If a check fails three times,
       # dep rollback switches back to the previous release and the run fails.
       - name: Prüfung vorbereiten
@@ -263,7 +271,7 @@ jobs:
 
       - name: Browser-Cache
         if: steps.smoke.outputs.dir != ''
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-${{ steps.smoke.outputs.playwright }}
@@ -272,6 +280,7 @@ jobs:
         if: steps.smoke.outputs.dir != ''
         env:
           SMOKE_CHECKS: ${{ env.DEPLOY_TARGET == 'production' && vars.SMOKE_CHECKS || '' }}
+          CHECKS_ENDPOINT: ${{ env.DEPLOY_TARGET == 'production' && inputs.checks-endpoint || '' }}
           SMOKE_URL: ${{ env.DEPLOY_TARGET == 'staging' && vars.SMOKE_URL_STAGING || (env.DEPLOY_TARGET == 'production' && vars.SMOKE_URL || '') }}
           AUTH_USER: ${{ env.DEPLOY_TARGET == 'staging' && secrets.SMOKE_HTTP_USER || '' }}
           AUTH_PASSWORD: ${{ env.DEPLOY_TARGET == 'staging' && secrets.SMOKE_HTTP_PASSWORD || '' }}

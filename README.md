@@ -30,7 +30,7 @@ Das Paket in die `composer.json` des Projekts aufnehmen:
     }
 ],
 "require": {
-    "eulenblick/typo3-deploy": "^1.0"
+    "eulenblick/typo3-deploy": "^2.0"
 }
 ```
 
@@ -47,15 +47,19 @@ if (file_exists(__DIR__ . '/deploy.local.php')) {
 Der Workflow im Projekt ruft den Workflow aus diesem Repository auf ([examples/deploy.yml](examples/deploy.yml)):
 
 ```yaml
+permissions:
+  contents: read
+  id-token: write
+
 jobs:
   deploy:
-    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v1.0.0
+    uses: eulenblick/typo3-deploy/.github/workflows/deploy.yml@v2.0.0
     secrets: inherit
     with:
       update-refindex: ${{ inputs.update_refindex || false }}
 ```
 
-Renovate hält beide Verweise aktuell und setzt den Workflow auf den Commit der Version fest. Neue Versionen kommen dort als Update an und laufen durch die übliche Wartezeit.
+`id-token: write` braucht die Prüfung nach dem Deploy, um ihre Checks zu laden (siehe unten). Renovate hält beide Verweise aktuell und setzt den Workflow auf den Commit der Version fest. Neue Versionen kommen dort als Update an und laufen durch die übliche Wartezeit.
 
 ## Was ein Projekt einstellt
 
@@ -87,6 +91,7 @@ Für Projekte mit besonderem Aufbau kennt der Workflow diese Eingaben:
 | `environment`, `deploy-target`, `dotenv-vars` | mehrere Instanzen aus einem Repository, je Instanz ein GitHub-Environment |
 | `before-deploy` | Befehl direkt vor `dep deploy`, mit den Werten der `.env` |
 | `php-version`, `node-version` | Versionen im Build, Standard 8.4 und 24 |
+| `checks-endpoint` | Quelle der Checks aus Uptime Kuma, leer schaltet sie ab |
 
 ## Besonderheiten eines Projekts
 
@@ -99,7 +104,8 @@ Fehlt eine Datei, die das Projekt als geteilte Datei führt (etwa `public/.htacc
 Chromium ruft nach dem Umschalten jede eingerichtete Adresse auf. Eine Prüfung besteht, wenn die Seite mit 2xx antwortet, keine TYPO3- oder PHP-Fehlerseite zeigt und den erwarteten Begriff enthält.
 
 - `SMOKE_URL` prüft eine Adresse, meist die Startseite.
-- `SMOKE_CHECKS` ist eine JSON-Liste mit denselben Angaben wie ein Keyword-Monitor in Uptime Kuma: `[{"url": "https://…/suche", "keyword": "tx-solr-submit", "label": "Suche"}]`. So prüft der Deploy vor dem Live-Gang genau das, was das Monitoring danach überwacht.
+- Dazu kommen die Keyword-Monitore aus unserem Uptime Kuma für die Domain aus `SMOKE_URL`: Suche, Spendenformular, Kontaktseite. So prüft der Deploy vor dem Live-Gang genau das, was das Monitoring danach überwacht. Ein neuer Monitor in Kuma gehört nach spätestens 15 Minuten zur Prüfung. Monitore, die gerade rot sind, bleiben draußen, bis sie wieder grün sind. Ist die Liste nicht erreichbar, prüft der Deploy nur `SMOKE_URL` und meldet das als Warnung.
+- `SMOKE_CHECKS` ersetzt die Liste aus Kuma, als JSON mit denselben Angaben wie ein Keyword-Monitor: `[{"url": "https://…/suche", "keyword": "tx-solr-submit", "label": "Suche"}]`.
 - `SMOKE_URL_STAGING` gilt für Staging, mit Passwortschutz aus `SMOKE_HTTP_USER` und `SMOKE_HTTP_PASSWORD`.
 
 JavaScript-Fehler im Browser erscheinen als Warnung am Lauf. Ein Rollback lösen sie nicht aus, weil sie oft aus eingebundenen Diensten Dritter stammen.
@@ -111,6 +117,8 @@ Ohne eingerichtete Prüfung läuft der Deploy wie vorher, nur ohne automatischen
 Dieses Repository ist öffentlich. Zugangsdaten, Servernamen und alles, was ein Kundenprojekt ausmacht, stehen in dessen privatem Repository.
 
 Die Host-Keys der Server stehen fest in der Variable `SSH_KNOWN_HOSTS`, im Format `deploy-ziel ssh-ed25519 AAAA…`. Der Deploy bricht ab, bevor er etwas schreibt, wenn sich ein Server mit einem anderen Schlüssel meldet. Ohne die Variable liest `ssh-keyscan` den Schlüssel beim Verbinden.
+
+Die Liste der Checks gibt unser Server nur an Läufe dieses Workflows in der Organisation eulenblick heraus. Der Lauf weist sich mit seinem kurzlebigen OIDC-Token von GitHub aus. Ein gespeichertes Geheimnis braucht dafür keine Seite.
 
 Alle Actions sind auf Commits festgelegt. Änderungen an diesem Repository erreichen ein Projekt erst, wenn Renovate sie dort als Update einspielt.
 
