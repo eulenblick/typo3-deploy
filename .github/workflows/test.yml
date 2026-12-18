@@ -34,6 +34,11 @@ jobs:
           grep -q 'typo3:before_symlink' tree.txt
           grep -q 'project:import_jobs  // after typo3:before_symlink' tree.txt
           dep tree rollback -f deploy.php | grep -q 'typo3:cache_flush_current'
+          grep -q 'typo3:report_version' tree.txt
+          grep -q "invoke('typo3:run_wizards')" ../../recipe/typo3.php
+          bash ../tasks/run.sh dep
 
       - name: Prüfskript
-        run: node --check smoke/check.mjs
+        run: |
+          node --check smoke/check.mjs
+          bash -n scripts/log-alerts.sh

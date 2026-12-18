@@ -263,6 +263,7 @@ jobs:
           # typo3:collect_sites writes the live sites that answer before the deploy.
           SMOKE_SITES_FILE: ${{ env.DEPLOY_TARGET == 'production' && vars.SMOKE_URL != 'aus' && format('{0}/smoke-sites.txt', runner.temp) || '' }}
         run: |
+          echo "DEPLOY_START=$(date +%s)" >> "$GITHUB_ENV"
           dep deploy "$DEPLOY_TARGET" -vvv ${{ inputs.update-refindex && '-o update_refindex=true' || '' }}
 
       # Checks after the deploy, in Chromium. Production: the sites of the live
@@ -328,6 +329,25 @@ jobs:
               echo "## Rollback fehlgeschlagen - Live sofort von Hand prüfen" >> "$GITHUB_STEP_SUMMARY"
             fi
             exit 1
+          fi
+
+      # New ERROR+ entries in the TYPO3 log since the deploy started, as warnings on the
+      # run (grouped, e-mail addresses and IPs masked). Never fails the run: the checks
+      # above decide about the rollback, this only shows what they cannot see.
+      - name: TYPO3-Log nach dem Deploy
+        if: success() && env.DEPLOY_TARGET != 'unknown'
+        continue-on-error: true
+        run: |
+          sleep 20
+          dep typo3:log_check "$DEPLOY_TARGET" -o log_since="$DEPLOY_START" | tee "$RUNNER_TEMP/log_check.txt"
+          if grep -q '^::warning::TYPO3 log' "$RUNNER_TEMP/log_check.txt"; then
+            {
+              echo "## Fehler im TYPO3-Log seit dem Deploy"
+              echo
+              grep '^::warning::TYPO3 log' "$RUNNER_TEMP/log_check.txt" | sed 's/^::warning::/- /'
+              echo
+              echo "Live läuft. Ob ein Eintrag vom Update kommt oder schon vorher da war, zeigt der Vergleich mit dem Log vor dem Deploy."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       # A cancelled or failed run leaves .dep/deploy.lock behind and blocks the next deploy.

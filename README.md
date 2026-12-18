@@ -9,13 +9,18 @@ Lange hatte jedes Projekt seine eigene Kopie davon. Jede Kopie entstand mit dem 
 1. Ein Push auf `main` (Live) oder `staging` startet den Workflow im Projekt. Live-Gänge, die jemand vorher abnehmen soll, starten wir stattdessen von Hand.
 2. GitHub baut das Projekt: Composer-Pakete, Frontend mit Vite. `composer audit` meldet bekannte Sicherheitslücken in den Paketen als Warnung am Lauf.
 3. Deployer legt auf dem Server ein neues Release-Verzeichnis an und überträgt den Build per rsync. Die laufende Seite bleibt davon unberührt.
-4. Vor dem Umschalten sichert Deployer die Datenbank (gzip, die letzten drei Stände bleiben), richtet die Extensions ein, ergänzt das Datenbankschema und wärmt die Caches vor.
-5. Ein Symlink schaltet die Website auf das neue Release um. Danach leert Deployer den Seiten-Cache und sorgt dafür, dass PHP den neuen Code lädt.
+4. Vor dem Umschalten sichert Deployer die Datenbank (gzip, die letzten drei Stände bleiben), richtet die Extensions ein, ergänzt das Datenbankschema, führt die freigegebenen Upgrade-Wizards aus und wärmt die Caches vor. Scheitert die Sicherung, steht eine Warnung am Lauf.
+5. Ein Symlink schaltet die Website auf das neue Release um. Danach leert Deployer den Seiten-Cache und sorgt dafür, dass PHP den neuen Code lädt. Die TYPO3-Version, die jetzt läuft, steht als Hinweis am Lauf (auf dem Server gemessen).
 6. Chromium ruft die Startseiten aller Sites und die Funktions-Checks aus dem Monitoring auf. Schlägt eine Prüfung dreimal fehl, schaltet `dep rollback` auf das vorige Release zurück und der Lauf wird rot.
+7. Zum Schluss liest Deployer das TYPO3-Log seit dem Start des Deploys. Neue Einträge ab ERROR stehen gruppiert als Warnung am Lauf und in seiner Zusammenfassung. Sie lösen keinen Rollback aus.
 
 Fünf Releases bleiben auf dem Server liegen. Ein Rollback dauert damit wenige Sekunden.
 
-Das Datenbankschema ergänzen wir nur (`*.add`, `*.change`). Spalten und Tabellen löscht der Deploy nie. Upgrade-Wizards starten wir von Hand. Manche bauen Daten um, und das wollen wir vorher sehen. Stehen Wizards offen, zeigt GitHub eine Warnung am Lauf.
+Das Datenbankschema ergänzen wir nur (`*.add`, `*.change`). Spalten und Tabellen löscht der Deploy nie. Upgrade-Wizards laufen nur, wenn ein Commit sie freigibt: Manche bauen Daten um, und das wollen wir vorher sehen. Stehen Wizards offen, zeigt GitHub eine Warnung am Lauf.
+
+### Upgrade-Wizards freigeben
+
+`config/upgrade-wizards.txt` im Projekt nennt je Zeile die Kennung eines Wizards, so wie `typo3 upgrade:list` sie zeigt (`#` leitet einen Kommentar ein). Der nächste Deploy führt jeden genannten Wizard aus, der auf dem Server noch offen ist, nach dem Schema und vor dem Umschalten. Wer den Commit mit der Datei prüft und mergt, gibt damit genau diese Wizards frei. Erledigte Wizards überspringt der Deploy; die Datei darf also stehen bleiben. Scheitert ein Wizard, bricht der Deploy vor dem Umschalten ab und Live bleibt auf dem alten Release, die Datenbank aber nicht unbedingt: Die Sicherung dieses Laufs liegt unter `shared/dbbackup-*.sql.gz`. Ohne Sicherung läuft kein Wizard.
 
 ## In ein Projekt einbinden
 

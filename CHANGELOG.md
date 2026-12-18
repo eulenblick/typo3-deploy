@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.0 – 2026-12-18
+
+- Upgrade-Wizards lassen sich im Projekt freigeben: `config/upgrade-wizards.txt` nennt sie, der Deploy führt die noch offenen vor dem Umschalten aus. Ohne Datenbank-Sicherung läuft keiner, ein scheiternder Wizard stoppt den Deploy vor dem Umschalten.
+- Scheitert die Datenbank-Sicherung, steht das als Warnung am Lauf (bisher nur im Log).
+- Die TYPO3-Version des neuen Releases steht als Hinweis am Lauf, auf dem Server gemessen.
+- Neuer Schritt „TYPO3-Log nach dem Deploy“: Einträge ab ERROR seit dem Start des Deploys als Warnung und in der Zusammenfassung, ohne Rollback. Liest auch rotierte Log-Dateien.
+
 ## 2.2.0 – 2026-12-17
 
 - `SMOKE_CHECKS` ergänzt die Checks aus Uptime Kuma, statt sie zu ersetzen. Ein Projekt kann damit Seiten mitprüfen lassen, die nur es selbst kennt (Detailseiten, Formulare). Bisher setzte kein Projekt die Variable. Ohne die Checks aus Kuma läuft die Prüfung mit `checks-endpoint: ''` im Aufruf.

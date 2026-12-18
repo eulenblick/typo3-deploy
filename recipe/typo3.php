@@ -276,8 +276,14 @@ task('typo3:database:export', function () {
     } catch (\Throwable $e) {
         // A partial dump is useless and only fills the disk.
         run("rm -f {$dumpFile}");
+        set('db_dump_failed', true);
+        // Annotation on the run: a deploy without a dump must not look like a normal one.
+        output()->writeln('::warning::No database dump before this deploy on ' . currentHost()->getAlias()
+            . ' - schema changes of this run have no backup');
         writeln('<comment>Database export failed (non-fatal): ' . $e->getMessage() . '</comment>');
+        return;
     }
+    writeln("<info>Database dump: {$dumpFile}</info>");
 
     // Keep only the newest dumps instead of collecting one per deploy.
     $skip = (int)get('keep_db_backups') + 1;
@@ -343,6 +349,79 @@ task('typo3:check_refindex_task', function () {
 desc('Update reference index');
 task('typo3:update_reference_index', function () {
     run("{{bin/typo3}} referenceindex:update");
+});
+
+// Wizards named in the project file config/upgrade-wizards.txt (one identifier per
+// line, # for comments) run before the switch, after the schema update. The file
+// is part of the reviewed commit, so merging it approves exactly these wizards.
+// A wizard that is no longer pending is skipped; a failing one stops the deploy
+// before the switch. Without a database dump no wizard runs.
+set('upgrade_wizards_file', 'config/upgrade-wizards.txt');
+set('db_dump_failed', false);
+
+desc('Run the upgrade wizards listed in config/upgrade-wizards.txt');
+task('typo3:run_wizards', function () {
+    $file = get('upgrade_wizards_file');
+    if (!is_file($file)) {
+        return;
+    }
+    $ids = [];
+    foreach (file($file, FILE_IGNORE_NEW_LINES) as $line) {
+        $line = trim(preg_replace('/#.*/', '', $line));
+        if ($line !== '') {
+            if (!preg_match('/^[A-Za-z0-9_\\\\.-]+$/', $line)) {
+                throw new \RuntimeException("Invalid wizard identifier in $file: $line");
+            }
+            $ids[] = $line;
+        }
+    }
+    if (!$ids) {
+        return;
+    }
+    $pending = run('{{bin/typo3}} upgrade:list --no-ansi 2>&1 || true');
+    $todo = array_values(array_filter($ids, fn ($id) => str_contains($pending, $id)));
+    foreach (array_diff($ids, $todo) as $id) {
+        writeln("<comment>Wizard $id is not pending, skipped.</comment>");
+    }
+    if (!$todo) {
+        return;
+    }
+    if (get('db_dump_failed')) {
+        throw new \RuntimeException('No database dump - wizards not run: ' . implode(', ', $todo));
+    }
+    foreach ($todo as $id) {
+        run('{{bin/typo3}} upgrade:run ' . escapeshellarg($id) . ' --confirm all --no-interaction');
+        output()->writeln('::notice::Upgrade wizard done on ' . currentHost()->getAlias() . ': ' . $id);
+    }
+});
+
+// The core version the new release runs, measured on the server, as an annotation.
+desc('Report the TYPO3 version of the new release');
+task('typo3:report_version', function () {
+    $v = trim(run('{{bin/typo3}} --version --no-ansi 2>/dev/null | head -1 || true'));
+    if (preg_match('/(\d+\.\d+\.\d+)/', $v, $m)) {
+        output()->writeln('::notice::TYPO3 live on ' . currentHost()->getAlias() . ': ' . $m[1]);
+    }
+});
+
+// ERROR and worse in the TYPO3 log since log_since (epoch), grouped, as warnings.
+// Called by the workflow after the checks; it never fails the deploy.
+set('log_since', '0');
+desc('Warn about new errors in the TYPO3 log since log_since');
+task('typo3:log_check', function () {
+    $script = '{{deploy_path}}/.dep/log-alerts.sh';
+    upload(__DIR__ . '/../scripts/log-alerts.sh', $script);
+    $out = run('bash ' . $script . ' {{deploy_path}}/shared {{log_since}} ' . escapeshellarg(get('bin/php')) . ' 2>&1 || true');
+    $n = 0;
+    foreach (explode("\n", $out) as $line) {
+        if (preg_match('/^(\d+) ((EMERGENCY|ALERT|CRITICAL|ERROR) .*)$/', $line, $m) && (int)$m[1] > 0) {
+            output()->writeln('::warning::TYPO3 log ' . currentHost()->getAlias() . ' since the deploy: '
+                . $m[1] . 'x ' . str_replace(['%', "\r"], ['%25', ''], $m[2]));
+            $n++;
+        }
+    }
+    writeln($n ? "<comment>$n error groups in the TYPO3 log since the deploy.</comment>"
+        : '<info>No errors in the TYPO3 log since the deploy.</info>');
 });
 
 desc('Execute upgrade wizards');
@@ -427,6 +506,7 @@ task('typo3:before_symlink', function () {
     // 3. Extensions und Datenbank
     invoke('typo3:extension_setup');
     invoke('typo3:update_database');
+    invoke('typo3:run_wizards');
 
     // 5. Datenoperationen
     if (filter_var(get('update_refindex'), FILTER_VALIDATE_BOOLEAN)) {
@@ -443,6 +523,7 @@ before('deploy:symlink', 'typo3:before_symlink');
 
 // Cache-Operationen nach dem Symlink
 after('deploy:symlink', 'typo3:cache_flush');
+after('deploy:symlink', 'typo3:report_version');
 
 // Main deployment task
 desc('Deploy TYPO3 project');
